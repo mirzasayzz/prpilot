@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://prpilot-one.vercel.app" target="_blank">🌐 Live App</a> •
-  <a href="https://github.com/apps/prpilot-mirzasayzz" target="_blank">🤖 Install the GitHub App</a>
+  <a href="https://github.com/apps/prpilot-audit" target="_blank">🤖 Install the GitHub App</a>
 </p>
 
 <p align="center">
@@ -139,7 +139,7 @@ Agents: style, security, performance, logic
 ## 📦 Installation & GitHub Delivery
 
 ### Method A: Single-Click App Installation
-1. Navigate to: **[github.com/apps/prpilot-mirzasayzz](https://github.com/apps/prpilot-mirzasayzz)**
+1. Navigate to: **[github.com/apps/prpilot-audit](https://github.com/apps/prpilot-audit)**
 2. Click **Install**.
 3. Choose to install on `All Repositories` or specific targets.
 4. **Done.** Opening or updating a Pull Request automatically triggers the review.
