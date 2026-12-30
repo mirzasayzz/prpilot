@@ -1,0 +1,22 @@
+name: PRPilot worker
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  process-queue:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Drain PRPilot queue
+        env:
+          PRPILOT_CRON_SECRET: ${{ secrets.PRPILOT_CRON_SECRET }}
+        run: |
+          for i in 1 2 3; do
+            curl -sS -X POST https://prpilot-one.vercel.app/api/process \
+              -H "X-Cron-Secret: $PRPILOT_CRON_SECRET" \
+              -H "Content-Type: application/json" \
+              -d '{}'
+            echo
+          done
