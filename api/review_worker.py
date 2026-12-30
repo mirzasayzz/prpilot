@@ -220,6 +220,34 @@ def post_pr_review(token, owner, repo, pr_number, commit_sha, comments, body, ev
     return True
 
 
+def get_previous_state(token, owner, repo, pr_number):
+    """Incremental state from PRPilot's last review body, or None."""
+    import httpx
+
+    from agents.deep_analysis import decode_state
+
+    headers = {
+        "Authorization": "Bearer %s" % token,
+        "Accept": "application/vnd.github+json",
+    }
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(
+                "https://api.github.com/repos/%s/%s/pulls/%s/reviews?per_page=100"
+                % (owner, repo, pr_number),
+                headers=headers,
+            )
+            if resp.status_code != 200:
+                return None
+            for review in reversed(resp.json() or []):
+                state = decode_state(review.get("body") or "")
+                if state:
+                    return state
+    except Exception:
+        return None
+    return None
+
+
 def post_issue_comment(token, owner, repo, pr_number, body):
     """Fallback only: one plain comment on the PR (issue comments API)."""
     import httpx
@@ -372,8 +400,10 @@ def _issue_to_inline_comment(issue, diff_lines):
         issue.severity.value if hasattr(issue.severity, "value") else issue.severity,
         issue.description,
     )
-    if getattr(issue, "suggestion", None):
-        body += "\n\n```suggestion\n%s\n```" % issue.suggestion
+    from agents.deep_analysis import fingerprint, render_suggestion
+
+    body += render_suggestion(getattr(issue, "suggestion", None))
+    body += "\n\n<sub>PRPilot %s</sub>" % fingerprint(issue)
     return {"path": issue.file_path, "line": line, "side": "RIGHT", "body": body}
 
 
@@ -502,15 +532,30 @@ def process_event(delivery_id):
         except Exception:
             review_record = None
 
+        from agents.deep_analysis import (
+            dedupe_and_rank, encode_state, file_fingerprint, fingerprint,
+            parse_prpilot_config, path_allowed, static_checks,
+        )
+
+        cfg = parse_prpilot_config(
+            get_file_content(token, owner, repo_name, ".prpilot.yml", head_sha)
+        )
+        if settings.get("auto_approve"):
+            cfg.auto_approve = True
+        previous = get_previous_state(token, owner, repo_name, pr_number) or {}
+        previous_files = previous.get("files") or {}
+        previous_fps = previous.get("fp") or []
+
         agents = _build_agents(settings, provider, api_key)
         context = "PR title: %s\n\nPR description: %s" % (
             pr.get("title", ""), pr.get("body", "") or "",
         )
-        inline_comments = []
-        all_issues = []
+        raw_issues = []
         reviewed_files = []
         truncated_files = []
         skipped_files = []
+        diff_lines_by_file = {}
+        file_hashes = {}
 
         for file_info in files:
             filename = file_info.get("filename", "")
@@ -522,32 +567,56 @@ def process_event(delivery_id):
             if not filename.endswith(REVIEWABLE_EXTENSIONS):
                 skipped_files.append({"path": filename, "reason": "unsupported_extension"})
                 continue
+            if not path_allowed(filename, cfg):
+                skipped_files.append({"path": filename, "reason": "excluded_by_config"})
+                continue
             patch = file_info.get("patch")
             if patch:
-                chunks = chunk_text(patch, MAX_PATCH_CHARS)
-                diff_lines = parse_patch_diff_lines(patch)
-                for chunk in chunks:
+                digest = file_fingerprint(filename, patch=patch)
+                file_hashes[filename] = digest
+                if previous_files.get(filename) == digest:
+                    skipped_files.append({"path": filename, "reason": "unchanged_since_last_review"})
+                    continue
+                diff_lines_by_file[filename] = parse_patch_diff_lines(patch)
+                if cfg.static_checks:
+                    raw_issues.extend(static_checks(filename, patch=patch))
+                if cfg.payment_audit:
+                    from agents.payment_risk import payment_risk_checks
+                    raw_issues.extend(payment_risk_checks(filename, patch=patch))
+                for chunk in chunk_text(patch, MAX_PATCH_CHARS):
                     chunk_issues, _ = _review_one_file(agents, filename, chunk, context)
-                    for issue in chunk_issues:
-                        comment = _issue_to_inline_comment(issue, diff_lines)
-                        if comment:
-                            inline_comments.append(comment)
-                        all_issues.append(issue)
+                    raw_issues.extend(chunk_issues)
                 reviewed_files.append(filename)
             else:
-                # No patch (for example a very large or binary diff):
-                # fall back to truncated full content, flagged clearly.
                 content = get_file_content(token, owner, repo_name, filename, head_sha)
                 if not content:
                     skipped_files.append({"path": filename, "reason": "no_patch_no_content"})
                     continue
+                digest = file_fingerprint(filename, content=content)
+                file_hashes[filename] = digest
+                if previous_files.get(filename) == digest:
+                    skipped_files.append({"path": filename, "reason": "unchanged_since_last_review"})
+                    continue
+                if cfg.static_checks:
+                    raw_issues.extend(static_checks(filename, content=content))
+                if cfg.payment_audit:
+                    from agents.payment_risk import payment_risk_checks
+                    raw_issues.extend(payment_risk_checks(filename, content=content))
                 truncated = len(content) > MAX_CONTENT_CHARS
-                review_text = content[:MAX_CONTENT_CHARS]
-                chunk_issues, _ = _review_one_file(agents, filename, review_text, context)
-                all_issues.extend(chunk_issues)
+                chunk_issues, _ = _review_one_file(
+                    agents, filename, content[:MAX_CONTENT_CHARS], context)
+                raw_issues.extend(chunk_issues)
                 reviewed_files.append(filename)
                 if truncated:
                     truncated_files.append(filename)
+
+        all_issues, dropped = dedupe_and_rank(raw_issues, cfg, previous_fps)
+        inline_comments = []
+        for issue in all_issues:
+            comment = _issue_to_inline_comment(
+                issue, diff_lines_by_file.get(issue.file_path, set()))
+            if comment:
+                inline_comments.append(comment)
 
         issues_found = len(all_issues)
         summary_lines = [
@@ -556,6 +625,14 @@ def process_event(delivery_id):
             "Files reviewed: %d" % len(reviewed_files),
             "Issues found: %d" % issues_found,
         ]
+        if dropped:
+            summary_lines.append(
+                "Duplicates, already-reported, or low-severity findings filtered: %d" % dropped)
+        summary_lines.append(encode_state(
+            head_sha,
+            list(previous_fps) + [fingerprint(i) for i in all_issues],
+            file_hashes,
+        ))
         if truncated_files:
             summary_lines.append(
                 "Truncated files (reviewed from partial content only): %s"
@@ -580,9 +657,9 @@ def process_event(delivery_id):
                 # Cap inline comments at 50 so one noisy PR cannot
                 # produce an unbounded review payload. Issues beyond
                 # the cap still appear in the summary text below.
-                capped = inline_comments[:50]
+                capped = inline_comments[:cfg.max_comments]
                 extra_text = ""
-                if len(inline_comments) > 50:
+                if len(inline_comments) > cfg.max_comments:
                     extra_text = "\n\nNote: %d inline comments were capped at 50; remaining issues are listed in the fallback summary." % len(inline_comments)
                 review_body = body + extra_text
                 if all_issues and not capped:
@@ -598,7 +675,7 @@ def process_event(delivery_id):
                     if sev in ("critical", "high"):
                         severe = True
                         break
-                review_event = "APPROVE" if (settings.get("auto_approve") and reviewed_files and not severe) else "COMMENT"
+                review_event = "APPROVE" if (cfg.auto_approve and reviewed_files and not severe) else "COMMENT"
                 post_pr_review(token, owner, repo_name, pr_number, head_sha, capped, review_body, event=review_event)
                 posted_inline = True
             except Exception:

@@ -73,6 +73,9 @@ Never suffer from a `429 Rate Limit` failure again. PRPilot uses an automatic fa
 
 Every provider is live-tested before shipping; non-responding providers are skipped automatically with zero downtime.
 
+### 💸 Payment-Risk Audit (differentiator)
+Generic reviewers check style. PRPilot also audits the money, deterministically on every PR: float money, unverified webhooks, webhook replay without idempotency, unbounded refunds/payouts, amounts without currency, and money state changes with no audit trail. See `agents/payment_risk.py` and `docs/RAZORPAY_PITCH.md`. Configure per repo with `.prpilot.yml` (see `.prpilot.yml.example`): path filters, severity floor, comment cap, incremental re-review with fingerprint dedup.
+
 ### 🌟 Additional Highlights
 - 🚀 **Zero-Config Install** - Install directly from GitHub; it works out of the box.
 - 🔐 **Encrypted Secrets** - API keys are encrypted at rest with Fernet (AES) and decrypted only momentarily at runtime.

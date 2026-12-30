@@ -31,6 +31,8 @@ class CodeIssue:
     description: str
     suggestion: Optional[str] = None
     code_snippet: Optional[str] = None
+    confidence: float = 0.7  # 0..1; static checks use 0.95
+    source: str = "llm"  # llm | static
 
 
 @dataclass
@@ -109,7 +111,8 @@ Respond with a JSON array of issues found. Each issue should have:
 - "severity": one of "critical", "high", "medium", "low", "info"
 - "title": short title describing the issue (max 100 chars)
 - "description": detailed explanation of the issue
-- "suggestion": how to fix the issue (optional)
+- "suggestion": exact replacement code for the flagged line(s) when possible, otherwise short prose advice (optional)
+- "confidence": number 0..1, how sure you are this is a real issue
 - "code_snippet": the problematic code snippet (optional)
 
 If no issues are found, return an empty array: []
@@ -192,7 +195,8 @@ Return ONLY the JSON array, no other text.
                         title=item.get("title", "Issue found"),
                         description=item.get("description", ""),
                         suggestion=item.get("suggestion"),
-                        code_snippet=item.get("code_snippet")
+                        code_snippet=item.get("code_snippet"),
+                        confidence=max(0.0, min(1.0, float(item.get("confidence", 0.7))))
                     )
                     issues.append(issue)
                 except (KeyError, ValueError) as e:

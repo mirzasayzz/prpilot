@@ -1,0 +1,11 @@
+# Copy to .prpilot.yml in your repo root to configure PRPilot.
+max_comments: 50
+min_severity: info
+auto_approve: false
+static_checks: true
+payment_audit: true
+exclude_paths:
+  - 'tests/*'
+  - 'docs/*'
+# include_paths:
+#   - 'src/*'
